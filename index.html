@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CleanScan - Pemindai Dokumen</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">CS</div>
+      <div>
+        <h1>CleanScan</h1>
+        <p class="brand-caption">Pemindai dokumen sederhana dan privat</p>
+      </div>
+    </div>
+    <span class="privacy-note">Gambar diproses di perangkat</span>
+  </div>
+</header>
+
+<main class="app-shell" id="home">
+  <aside class="sidebar" aria-label="Navigasi aplikasi">
+    <nav class="side-nav">
+      <a href="#home" class="active">Beranda</a>
+      <a href="#recent">Dokumen</a>
+      <a href="#tools">Alat</a>
+    </nav>
+    <div class="sidebar-note">
+      <strong>Privat di perangkat</strong>
+      Gambar diproses di browser. Hasil scan hilang jika halaman dimuat ulang.
+    </div>
+  </aside>
+
+  <div class="workspace">
+  <section class="hero">
+    <div>
+      <p class="eyebrow">Dokumen rapi, siap dibagikan</p>
+      <h2>Ubah foto menjadi hasil scan</h2>
+      <p class="hero-copy">Ambil foto atau pilih gambar. CleanScan membantu menemukan batas kertas, meluruskan perspektif, lalu menyatukan halaman menjadi PDF.</p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="startHeading">
+    <div class="panel-heading">
+      <span class="step-number">1</span>
+      <div>
+        <h3 id="startHeading">Mulai memindai</h3>
+        <p>Ambil foto atau masukkan gambar untuk mulai.</p>
+      </div>
+    </div>
+    <div class="drop-zone" id="dropZone">
+      <div class="upload-symbol" aria-hidden="true"></div>
+      <div>
+        <strong>Seret dan lepas gambar di sini</strong>
+        <p>Atau tempel gambar dari clipboard. JPG, PNG, dan gambar lain yang didukung browser.</p>
+      </div>
+      <div class="upload-actions">
+        <button id="btnOpenCamera" type="button">Scan dengan kamera</button>
+        <label class="btn secondary">
+          Pilih gambar
+          <input type="file" id="fileInput" accept="image/*" multiple hidden />
+        </label>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input type="text" id="pdfName" value="Dokumen_Scan" aria-label="Nama file PDF" placeholder="Nama file PDF" />
+      <button id="btnExportPdf" type="button" class="success" disabled>Unduh PDF</button>
+    </div>
+    <div id="statusMsg" class="status" role="status" aria-live="polite">Siap memindai. Gunakan kamera atau pilih satu/lebih gambar dari galeri.</div>
+  </section>
+
+  <section class="quick-tools" id="tools" aria-labelledby="toolsHeading">
+    <div class="tools-heading">
+      <div>
+        <h3 id="toolsHeading" class="section-title">Akses cepat</h3>
+        <p>Pintasan untuk alur scan dan pengelolaan halaman.</p>
+      </div>
+    </div>
+    <div class="tool-grid">
+      <button id="toolScan" type="button" class="tool-card">
+        <span class="tool-icon" aria-hidden="true">SCAN</span>
+        <strong>Scan cerdas</strong>
+        <small>Buka kamera dan cari batas kertas.</small>
+      </button>
+      <button id="toolImport" type="button" class="tool-card">
+        <span class="tool-icon" aria-hidden="true">IMG</span>
+        <strong>Impor gambar</strong>
+        <small>Pilih satu atau beberapa gambar.</small>
+      </button>
+      <button id="toolExport" type="button" class="tool-card" disabled>
+        <span class="tool-icon" aria-hidden="true">PDF</span>
+        <strong>Gabungkan ke PDF</strong>
+        <small>Susun semua halaman menjadi satu PDF.</small>
+      </button>
+      <button id="toolPages" type="button" class="tool-card">
+        <span class="tool-icon" aria-hidden="true">PAGE</span>
+        <strong>Atur halaman</strong>
+        <small>Urutkan, putar, atau hapus hasil scan.</small>
+      </button>
+    </div>
+  </section>
+
+  <section id="cameraBox" class="camera-box" aria-label="Pratinjau kamera">
+    <video id="video" autoplay playsinline></video>
+    <p class="camera-tips">Untuk hasil lebih rapi: letakkan dokumen di permukaan kontras, ratakan kertas, gunakan cahaya merata, dan hindari bayangan dari tangan.</p>
+    <div class="camera-controls">
+      <button id="btnCapture" type="button" class="success">Ambil Foto</button>
+      <button id="btnCloseCamera" type="button" class="danger">Tutup Kamera</button>
+    </div>
+  </section>
+
+  <section id="cropBox" class="crop-box" aria-label="Atur batas dan filter dokumen">
+    <div class="crop-heading">
+      <p class="note">Periksa titik sudut. Seret titik biru bila batas kertas belum tepat.</p>
+      <button id="btnAutoDetect" type="button" class="secondary">Deteksi tepi otomatis</button>
+    </div>
+    <canvas id="cropCanvas"></canvas>
+    <div class="filters">
+      <button data-filter="original" class="secondary active">Asli</button>
+      <button data-filter="auto" class="secondary">Kontras Otomatis</button>
+      <button data-filter="magic" class="secondary">Magic Color</button>
+      <button data-filter="grayscale" class="secondary">Grayscale</button>
+      <button data-filter="bw" class="secondary">B&W Tajam</button>
+    </div>
+    <div class="camera-controls">
+      <button id="btnApplyScan" type="button" class="success">Rapikan & Simpan</button>
+      <button id="btnCancelCrop" type="button" class="danger">Batal</button>
+    </div>
+  </section>
+
+  <section class="pages-section" id="recent" aria-labelledby="pagesHeading">
+    <div class="pages-heading">
+      <h3 id="pagesHeading" class="section-title">Dokumen terbaru</h3>
+      <span class="count-badge" id="pageCount">0</span>
+    </div>
+    <div id="emptyState" class="empty-state">
+      <strong>Belum ada halaman</strong>
+      Hasil scan yang disimpan akan muncul di sini. Kamu bisa mengurutkan, memutar, atau menghapusnya.
+    </div>
+    <div id="pagesGrid" class="pages-grid"></div>
+  </section>
+  </div>
+</main>
+
+<script src="app.js" defer></script>
+</body>
+</html>
