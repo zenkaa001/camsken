@@ -23,6 +23,10 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
   const statusMsg = document.getElementById('statusMsg');
   const pdfName = document.getElementById('pdfName');
 
+  const databaseName = 'camsken-scanner';
+  const databaseVersion = 1;
+  const documentStore = 'documents';
+  const savedDocumentKey = 'current';
   let stream = null;
   let sourceCanvas = document.createElement('canvas');
   let corners = [];
@@ -30,8 +34,80 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
   let currentFilter = 'auto';
   let pages = [];
   let uploadQueue = [];
+  let documentDatabasePromise;
+  let documentReady = false;
+  let pendingSave = Promise.resolve();
+
+  function openDocumentDatabase() {
+    if (!documentDatabasePromise) {
+      documentDatabasePromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error('Penyimpanan lokal tidak didukung browser ini.'));
+          return;
+        }
+        const request = window.indexedDB.open(databaseName, databaseVersion);
+        request.onupgradeneeded = () => {
+          if (!request.result.objectStoreNames.contains(documentStore)) {
+            request.result.createObjectStore(documentStore);
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('Database lokal gagal dibuka.'));
+        request.onblocked = () => reject(new Error('Database lokal sedang digunakan tab lain.'));
+      });
+    }
+    return documentDatabasePromise;
+  }
+
+  function loadSavedDocument() {
+    return openDocumentDatabase().then(database => new Promise((resolve, reject) => {
+      const transaction = database.transaction(documentStore, 'readonly');
+      const request = transaction.objectStore(documentStore).get(savedDocumentKey);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Dokumen lokal gagal dibaca.'));
+    }));
+  }
+
+  function saveDocument() {
+    const snapshot = { pages: pages.slice(), pdfName: pdfName.value };
+    pendingSave = pendingSave
+      .then(() => openDocumentDatabase())
+      .then(database => new Promise((resolve, reject) => {
+        const transaction = database.transaction(documentStore, 'readwrite');
+        transaction.objectStore(documentStore).put(snapshot, savedDocumentKey);
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Perubahan tidak dapat disimpan.'));
+        transaction.onabort = () => reject(transaction.error || new Error('Penyimpanan dibatalkan.'));
+      }))
+      .catch(error => {
+        statusMsg.textContent = 'Dokumen hanya tersedia selama tab ini terbuka karena penyimpanan lokal gagal: ' +
+          (error.message || 'ruang penyimpanan mungkin penuh.');
+      });
+    return pendingSave;
+  }
+
+  async function restoreSavedDocument() {
+    try {
+      const saved = await loadSavedDocument();
+      if (saved && Array.isArray(saved.pages) && saved.pages.every(page => typeof page === 'string')) {
+        pages = saved.pages;
+        if (typeof saved.pdfName === 'string' && saved.pdfName.trim()) pdfName.value = saved.pdfName;
+        renderPages();
+        if (pages.length) {
+          statusMsg.textContent = pages.length + ' halaman dipulihkan dari penyimpanan lokal di perangkat ini.';
+        }
+      }
+    } catch (error) {
+      statusMsg.textContent = 'Penyimpanan lokal tidak tersedia; hasil scan hanya tersimpan selama tab ini terbuka: ' +
+        (error.message || 'periksa dukungan browser.');
+    } finally {
+      documentReady = true;
+      processNextUpload();
+    }
+  }
 
   btnOpenCamera.addEventListener('click', async () => {
+    await restorePromise;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       statusMsg.textContent = 'Browser ini tidak mendukung kamera. Pilih gambar dari galeri.';
       return;
@@ -161,6 +237,7 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
   });
 
   function processNextUpload() {
+    if (!documentReady) return;
     const file = uploadQueue.shift();
     if (!file) return;
     statusMsg.textContent = 'Membuka ' + file.name + '...';
@@ -492,10 +569,108 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
     return top * (1 - dy) + bottom * dy;
   }
 
+  function getLocalPaperMap(data, width, height) {
+    const columns = Math.min(64, Math.max(1, Math.ceil(width / 96)));
+    const rows = Math.min(64, Math.max(1, Math.ceil(height / 96)));
+    const levels = new Float32Array(columns * rows);
+    const samples = [];
+
+    for (let row = 0; row < rows; row += 1) {
+      const top = Math.floor(row * height / rows);
+      const bottom = Math.max(top + 1, Math.floor((row + 1) * height / rows));
+      for (let column = 0; column < columns; column += 1) {
+        const left = Math.floor(column * width / columns);
+        const right = Math.max(left + 1, Math.floor((column + 1) * width / columns));
+        samples.length = 0;
+        for (let sampleY = 0; sampleY < 5; sampleY += 1) {
+          const y = Math.min(height - 1, top + Math.floor((bottom - top - 1) * sampleY / 4));
+          for (let sampleX = 0; sampleX < 5; sampleX += 1) {
+            const x = Math.min(width - 1, left + Math.floor((right - left - 1) * sampleX / 4));
+            const index = (y * width + x) * 4;
+            samples.push(0.299 * data[index] + 0.587 * data[index + 1] + 0.114 * data[index + 2]);
+          }
+        }
+        samples.sort((a, b) => a - b);
+        levels[row * columns + column] = samples[Math.floor(samples.length * 0.8)];
+      }
+    }
+
+    const sortedLevels = Array.from(levels).sort((a, b) => a - b);
+    return {
+      columns,
+      rows,
+      levels,
+      target: Math.max(225, Math.min(255, sortedLevels[Math.floor(sortedLevels.length * 0.8)]))
+    };
+  }
+
+  function sampleLocalPaper(map, x, y, width, height) {
+    const gridX = Math.max(0, Math.min(map.columns - 1, (x + 0.5) * map.columns / width - 0.5));
+    const gridY = Math.max(0, Math.min(map.rows - 1, (y + 0.5) * map.rows / height - 0.5));
+    const x0 = Math.floor(gridX);
+    const y0 = Math.floor(gridY);
+    const x1 = Math.min(map.columns - 1, x0 + 1);
+    const y1 = Math.min(map.rows - 1, y0 + 1);
+    const dx = gridX - x0;
+    const dy = gridY - y0;
+    const top = map.levels[y0 * map.columns + x0] * (1 - dx) +
+      map.levels[y0 * map.columns + x1] * dx;
+    const bottom = map.levels[y1 * map.columns + x0] * (1 - dx) +
+      map.levels[y1 * map.columns + x1] * dx;
+    return top * (1 - dy) + bottom * dy;
+  }
+
+  function sharpenDocumentPixels(data, width, height) {
+    const rowLength = width * 4;
+    const readRow = y => data.slice(y * rowLength, (y + 1) * rowLength);
+    let previous = readRow(0);
+    let current = readRow(0);
+    let next = readRow(Math.min(1, height - 1));
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = x * 4;
+        const left = Math.max(0, i - 4);
+        const right = Math.min(rowLength - 4, i + 4);
+        const gray = 0.299 * current[i] + 0.587 * current[i + 1] + 0.114 * current[i + 2];
+        const surrounding = (
+          0.299 * current[left] + 0.587 * current[left + 1] + 0.114 * current[left + 2] +
+          0.299 * current[right] + 0.587 * current[right + 1] + 0.114 * current[right + 2] +
+          0.299 * previous[i] + 0.587 * previous[i + 1] + 0.114 * previous[i + 2] +
+          0.299 * next[i] + 0.587 * next[i + 1] + 0.114 * next[i + 2]
+        ) / 4;
+        const detail = gray - surrounding;
+        if (Math.abs(detail) < 4) continue;
+        const adjustment = detail * 0.3;
+        data[y * rowLength + i] = current[i] + adjustment;
+        data[y * rowLength + i + 1] = current[i + 1] + adjustment;
+        data[y * rowLength + i + 2] = current[i + 2] + adjustment;
+      }
+
+      previous = current;
+      current = next;
+      next = readRow(Math.min(y + 2, height - 1));
+    }
+  }
+
   function applyFilter(imageData) {
     const data = imageData.data;
     if (currentFilter === 'original') return;
     if (currentFilter === 'auto') {
+      const width = imageData.width;
+      const height = imageData.height;
+      const paperMap = getLocalPaperMap(data, width, height);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const i = (y * width + x) * 4;
+          const paper = sampleLocalPaper(paperMap, x, y, width, height);
+          const gain = Math.max(0.85, Math.min(1.4, paperMap.target / Math.max(100, paper)));
+          data[i] = Math.min(255, data[i] * gain);
+          data[i + 1] = Math.min(255, data[i + 1] * gain);
+          data[i + 2] = Math.min(255, data[i + 2] * gain);
+        }
+      }
+
       const histogram = new Uint32Array(256);
       for (let i = 0; i < data.length; i += 4) {
         histogram[Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])] += 1;
@@ -521,39 +696,21 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
         data[i + 1] = Math.min(255, data[i + 1] * factor);
         data[i + 2] = Math.min(255, data[i + 2] * factor);
       }
+      sharpenDocumentPixels(data, width, height);
       return;
     }
     if (currentFilter === 'bw') {
-      const histogram = new Array(256).fill(0);
-      let total = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-        histogram[gray] += 1;
-        total += 1;
-      }
-      let sum = 0;
-      for (let i = 0; i < 256; i += 1) sum += i * histogram[i];
-      let backgroundSum = 0;
-      let backgroundWeight = 0;
-      let bestVariance = -1;
-      let threshold = 140;
-      for (let i = 0; i < 256; i += 1) {
-        backgroundWeight += histogram[i];
-        if (!backgroundWeight) continue;
-        const foregroundWeight = total - backgroundWeight;
-        if (!foregroundWeight) break;
-        backgroundSum += i * histogram[i];
-        const difference = backgroundSum / backgroundWeight - (sum - backgroundSum) / foregroundWeight;
-        const variance = backgroundWeight * foregroundWeight * difference * difference;
-        if (variance > bestVariance) {
-          bestVariance = variance;
-          threshold = i;
+      const width = imageData.width;
+      const height = imageData.height;
+      const paperMap = getLocalPaperMap(data, width, height);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const i = (y * width + x) * 4;
+          const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const paper = sampleLocalPaper(paperMap, x, y, width, height);
+          const value = gray > Math.max(105, paper - 28) ? 255 : 0;
+          data[i] = data[i + 1] = data[i + 2] = value;
         }
-      }
-      for (let i = 0; i < data.length; i += 4) {
-        const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        const value = gray > threshold ? 255 : 0;
-        data[i] = data[i + 1] = data[i + 2] = value;
       }
       return;
     }
@@ -566,6 +723,9 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
           data[i + channel] = Math.max(0, Math.min(255, (data[i + channel] - 128) * 1.45 + 150));
         }
       }
+    }
+    if (currentFilter === 'grayscale') {
+      sharpenDocumentPixels(data, imageData.width, imageData.height);
     }
   }
 
@@ -620,6 +780,7 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
       applyFilter(outputPixels);
       outputContext.putImageData(outputPixels, 0, 0);
       pages.push(output.toDataURL('image/jpeg', 0.92));
+      saveDocument();
       cropBox.style.display = 'none';
       renderPages();
       statusMsg.textContent = 'Halaman berhasil diluruskan dan ditambahkan.';
@@ -651,6 +812,7 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
       context.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 2);
       pages[index] = rotated.toDataURL('image/jpeg', 0.92);
       renderPages();
+      saveDocument();
     };
     image.onerror = () => {
       statusMsg.textContent = 'Halaman tidak dapat diputar.';
@@ -689,15 +851,18 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
       addAction('Naik', 'Pindahkan halaman ' + (index + 1) + ' ke atas', 'secondary', () => {
         [pages[index - 1], pages[index]] = [pages[index], pages[index - 1]];
         renderPages();
+        saveDocument();
       }, index === 0);
       addAction('Turun', 'Pindahkan halaman ' + (index + 1) + ' ke bawah', 'secondary', () => {
         [pages[index + 1], pages[index]] = [pages[index], pages[index + 1]];
         renderPages();
+        saveDocument();
       }, index === pages.length - 1);
       addAction('Putar', 'Putar halaman ' + (index + 1), 'secondary', () => rotatePage(index), false);
       addAction('Hapus', 'Hapus halaman ' + (index + 1), 'danger', () => {
         pages.splice(index, 1);
         renderPages();
+        saveDocument();
       }, false);
       card.append(image, actions);
       pagesGrid.appendChild(card);
@@ -723,6 +888,7 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
         const imageHeight = props.height * ratio;
         pdf.addImage(src, 'JPEG', (pageWidth - imageWidth) / 2, (pageHeight - imageHeight) / 2, imageWidth, imageHeight);
       });
+
       const safeName = pdfName.value.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/\.pdf$/i, '') || 'Dokumen_Scan';
       const filename = safeName + '.pdf';
       pdf.save(filename);
@@ -733,3 +899,7 @@ const btnOpenCamera = document.getElementById('btnOpenCamera');
       btnExportPdf.disabled = pages.length === 0;
     }
   });
+
+  pdfName.addEventListener('change', saveDocument);
+
+  const restorePromise = restoreSavedDocument();
